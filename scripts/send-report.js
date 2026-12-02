@@ -70,6 +70,7 @@ async function applyScheduledPauses(idToken){
     const metaKey = def.metaPath.replace(/^dispatch\//, '');
     const patch = {};
     patch[`${techsKey}/${id}/active`] = false;
+    patch[`${metaKey}/skips/${id}`] = null;   // pausing clears any pending skip
 
     // If she's the one on deck, move the pointer to the next active tech after her
     // in the rotation order (wrapping around) rather than back to the top.
