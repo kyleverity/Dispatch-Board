@@ -127,15 +127,40 @@
     font-size: 11px;
     color: var(--text-dim);
   }
-  .tech-chip.on-deck{
-    border-color: var(--amber);
-    background: var(--amber-dim);
-  }
-  .tech-chip.on-deck .num{ color: var(--amber); }
+  /* Status colors: green = active, red = paused, yellow = a skip is waiting */
+  .tech-chip{ border-color: var(--green); background: var(--green-dim); }
+  .tech-chip .num{ color: var(--green); }
   .tech-chip.skipped{
-    opacity: 0.45;
+    border-color: var(--red);
+    background: var(--red-dim);
+    opacity: 0.8;
   }
+  .tech-chip.skipped .num{ color: var(--red); }
   .tech-chip.skipped .name{ text-decoration: line-through; }
+  .tech-chip.skip-pending{ border-style: dashed; border-color: var(--amber); background: var(--amber-dim); }
+  .tech-chip.skip-pending .num{ color: var(--amber); }
+  /* Up next: white ring around the chip, whatever its status color */
+  .tech-chip.on-deck{
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+  .tech-chip.on-deck .name{ font-weight: 700; }
+  .next-badge{
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--bg);
+    background: var(--text);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .skip-badge{
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--amber);
+    background: rgba(224,164,88,0.22);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
   .tech-chip button{
     background:none; border:none; cursor:pointer;
     color: var(--text-dim);
@@ -146,6 +171,19 @@
   .tech-chip button:hover{ color: var(--text); }
   .tech-chip .toggle-skip{
     font-family: 'IBM Plex Mono', monospace;
+  }
+  .tech-chip button:disabled{ opacity: .3; cursor: not-allowed; }
+  .tech-chip button:disabled:hover{ color: var(--text-dim); }
+  .tech-chip .toggle-next.armed{ color: var(--amber); }
+  .rotation-hint{ color: var(--text-dim); font-size: 12px; margin-top: 10px; }
+  .skip-note{
+    margin-top: 10px;
+    font-size: 12.5px;
+    color: var(--amber);
+    background: var(--amber-dim);
+    border-radius: 6px;
+    padding: 7px 10px;
+    display: inline-block;
   }
 
   input, select{
@@ -540,6 +578,11 @@ function firstTechId(board){
   const sorted = allTechEntriesSorted(board);
   return sorted.length ? sorted[0][0] : null;
 }
+/* Pending "skip their next turn" flags live inside the board's meta (meta/skips/<techId>),
+   so they can be cleared in the very same transaction that moves the rotation forward. */
+function skipsOf(board){
+  return (board.meta && board.meta.skips) || {};
+}
 
 /* ---------- Mutations (write straight to Firebase; the listener re-renders everyone) ---------- */
 function toggleTechActive(board, id){
@@ -548,6 +591,7 @@ function toggleTechActive(board, id){
   const newActive = !t.active;
   const updates = {};
   updates[board.techsPath + '/' + id + '/active'] = newActive;
+  if(!newActive) updates[board.metaPath + '/skips/' + id] = null;   // pausing clears a pending skip
   if(!newActive && board.meta.nextTechId === id){
     // Walk forward from this tech's position in the full rotation order,
     // wrapping around, to find the next OTHER active tech — rather than
@@ -567,6 +611,13 @@ function toggleTechActive(board, id){
   db.ref().update(updates);
 }
 
+function toggleSkipNext(board, id){
+  const t = board.techs[id];
+  if(!t || !t.active) return;   // a paused tech can't be skipped
+  const pending = !!skipsOf(board)[id];
+  db.ref(board.metaPath + '/skips/' + id).set(pending ? null : true);
+}
+
 function addTicket(board, title, priority, assigneeId){
   title = title.trim();
   if(!title) return;
@@ -580,7 +631,10 @@ function addTicket(board, title, priority, assigneeId){
     metaRef.transaction(current => {
       if(!current) current = { nextTechId: null, nextTicketNum: 1, lastResetDate: todayKey() };
       ticketNum = current.nextTicketNum || 1;
-      return Object.assign({}, current, { nextTicketNum: ticketNum + 1 });
+      // Hand-picking a tech is outside the rotation, so it does NOT use up a pending skip.
+      const next = Object.assign({}, current, { nextTicketNum: ticketNum + 1 });
+      delete next.lastSkipNote;
+      return next;
     }, (error, committed) => {
       if(error || !committed) return;
       const ticketKey = ticketsRef.push().key;
@@ -605,15 +659,34 @@ function addTicket(board, title, priority, assigneeId){
     if(!current) current = { nextTechId: null, nextTicketNum: 1, lastResetDate: todayKey() };
     let idx = active.findIndex(([k]) => k === current.nextTechId);
     if(idx === -1) idx = 0;
+    ticketNum = current.nextTicketNum || 1;
+
+    // Pass over anyone with a pending skip, clearing it as we go. This all happens in the
+    // same save as the pointer move, so two people dispatching at once can't use a skip twice
+    // or lose it. If every active tech is skipped, the loop wraps and the first one gets it.
+    const skips = Object.assign({}, current.skips || {});
+    const skippedNames = [];
+    for(let n = 0; n < active.length; n++){
+      const [k, t] = active[idx];
+      if(!skips[k]) break;
+      delete skips[k];
+      skippedNames.push(t.name);
+      idx = (idx + 1) % active.length;
+    }
+
     assignedId = active[idx][0];
     assignedName = active[idx][1].name;
-    ticketNum = current.nextTicketNum || 1;
     const nextIdx = (idx + 1) % active.length;
-    return {
+    const next = {
       nextTechId: active[nextIdx][0],
       nextTicketNum: ticketNum + 1,
       lastResetDate: current.lastResetDate || todayKey()
     };
+    if(Object.keys(skips).length) next.skips = skips;
+    if(skippedNames.length){
+      next.lastSkipNote = 'Skipped ' + skippedNames.join(', ') + ' — #' + String(ticketNum).padStart(4,'0') + ' went to ' + assignedName;
+    }
+    return next;
   }, (error, committed) => {
     if(error || !committed) return;
     const ticketKey = ticketsRef.push().key;
@@ -648,6 +721,8 @@ function resetTickets(board){
   updates[board.metaPath + '/nextTicketNum'] = 1;
   updates[board.metaPath + '/lastResetDate'] = todayKey();
   updates[board.metaPath + '/nextTechId'] = firstTechId(board);
+  updates[board.metaPath + '/skips'] = null;          // a reset clears every pending skip
+  updates[board.metaPath + '/lastSkipNote'] = null;
   db.ref().update(updates);
 }
 
@@ -659,6 +734,8 @@ function checkAutoReset(board){
     updates[board.metaPath + '/nextTicketNum'] = 1;
     updates[board.metaPath + '/lastResetDate'] = today;
     updates[board.metaPath + '/nextTechId'] = firstTechId(board);
+    updates[board.metaPath + '/skips'] = null;          // skips never carry into a new day
+    updates[board.metaPath + '/lastSkipNote'] = null;
     // Bring auto-paused techs back for the new day
     AUTO_PAUSE_SCHEDULE.filter(s => s.boardKey === board.key).forEach(s => {
       const match = Object.entries(board.techs).find(([, t]) => t.name === s.name);
@@ -677,10 +754,14 @@ function renderBoardSection(board){
   const rotationHtml = techList.length
     ? techList.map(([id, t], i) => {
         const isOnDeck = id === board.meta.nextTechId && t.active;
+        const skipPending = t.active && !!skipsOf(board)[id];
         return `
-          <div class="tech-chip ${isOnDeck ? 'on-deck' : ''} ${!t.active ? 'skipped' : ''}">
+          <div class="tech-chip ${isOnDeck ? 'on-deck' : ''} ${!t.active ? 'skipped' : ''} ${skipPending ? 'skip-pending' : ''}">
             <span class="num">${i+1}</span>
             <span class="name">${escapeHtml(t.name)}</span>
+            ${isOnDeck ? '<span class="next-badge">next</span>' : ''}
+            ${skipPending ? '<span class="skip-badge">skip</span>' : ''}
+            <button class="toggle-next ${skipPending ? 'armed' : ''}" data-action="toggle-skip-next" data-board="${key}" data-id="${id}" ${t.active ? '' : 'disabled'} title="${!t.active ? 'Paused — no skip needed' : (skipPending ? 'Cancel skip' : 'Skip their next turn')}">⏭</button>
             <button class="toggle-skip" data-action="toggle-tech" data-board="${key}" data-id="${id}" title="${t.active ? 'Mark unavailable' : 'Mark available'}">${t.active ? '⏸' : '▶'}</button>
           </div>`;
       }).join('')
@@ -712,6 +793,8 @@ function renderBoardSection(board){
       <section>
         <h2>ROTATION</h2>
         <div class="rotation-strip">${rotationHtml}</div>
+        <div class="rotation-hint">⏸ pause for the day · ⏭ skip their next turn only. Pausing clears a skip; skips clear at midnight.</div>
+        ${board.meta.lastSkipNote ? `<div class="skip-note">${escapeHtml(board.meta.lastSkipNote)}</div>` : ''}
       </section>
 
       <section>
@@ -852,6 +935,9 @@ function wireEvents(){
 
   app.querySelectorAll('[data-action="toggle-tech"]').forEach(btn => {
     btn.onclick = () => toggleTechActive(boards[btn.dataset.board], btn.dataset.id);
+  });
+  app.querySelectorAll('[data-action="toggle-skip-next"]').forEach(btn => {
+    btn.onclick = () => toggleSkipNext(boards[btn.dataset.board], btn.dataset.id);
   });
   app.querySelectorAll('[data-action="reassign"]').forEach(sel => {
     sel.onchange = () => reassignTicket(boards[sel.dataset.board], sel.dataset.id, sel.value);
