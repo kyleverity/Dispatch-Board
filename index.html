@@ -139,9 +139,9 @@
   .tech-chip.skipped .name{ text-decoration: line-through; }
   .tech-chip.skip-pending{ border-style: dashed; border-color: var(--amber); background: var(--amber-dim); }
   .tech-chip.skip-pending .num{ color: var(--amber); }
-  /* Up next: white ring around the chip, whatever its status color */
+  /* Up next: orange ring around the chip, whatever its status color */
   .tech-chip.on-deck{
-    outline: 2px solid var(--text);
+    outline: 2px solid var(--amber);
     outline-offset: 2px;
   }
   .tech-chip.on-deck .name{ font-weight: 700; }
@@ -683,9 +683,6 @@ function addTicket(board, title, priority, assigneeId){
       lastResetDate: current.lastResetDate || todayKey()
     };
     if(Object.keys(skips).length) next.skips = skips;
-    if(skippedNames.length){
-      next.lastSkipNote = 'Skipped ' + skippedNames.join(', ') + ' — #' + String(ticketNum).padStart(4,'0') + ' went to ' + assignedName;
-    }
     return next;
   }, (error, committed) => {
     if(error || !committed) return;
@@ -751,15 +748,31 @@ function renderBoardSection(board){
   const techList = allTechEntriesSorted(board);
   const key = board.key;
 
+  // Who will actually get the next ticket: start at the on-deck tech and pass over anyone
+  // with a pending skip (same logic as dispatching). If everyone is skipped, on-deck keeps it.
+  let nextUpId = null;
+  {
+    const act = activeTechEntries(board);
+    if(act.length){
+      let idx = act.findIndex(([k]) => k === board.meta.nextTechId);
+      if(idx === -1) idx = 0;
+      const sk = skipsOf(board);
+      for(let n = 0; n < act.length; n++){
+        if(!sk[act[idx][0]]) break;
+        idx = (idx + 1) % act.length;
+      }
+      nextUpId = act[idx][0];
+    }
+  }
+
   const rotationHtml = techList.length
     ? techList.map(([id, t], i) => {
-        const isOnDeck = id === board.meta.nextTechId && t.active;
+        const isOnDeck = id === nextUpId && t.active;
         const skipPending = t.active && !!skipsOf(board)[id];
         return `
           <div class="tech-chip ${isOnDeck ? 'on-deck' : ''} ${!t.active ? 'skipped' : ''} ${skipPending ? 'skip-pending' : ''}">
             <span class="num">${i+1}</span>
             <span class="name">${escapeHtml(t.name)}</span>
-            ${isOnDeck ? '<span class="next-badge">next</span>' : ''}
             ${skipPending ? '<span class="skip-badge">skip</span>' : ''}
             <button class="toggle-next ${skipPending ? 'armed' : ''}" data-action="toggle-skip-next" data-board="${key}" data-id="${id}" ${t.active ? '' : 'disabled'} title="${!t.active ? 'Paused — no skip needed' : (skipPending ? 'Cancel skip' : 'Skip their next turn')}">⏭</button>
             <button class="toggle-skip" data-action="toggle-tech" data-board="${key}" data-id="${id}" title="${t.active ? 'Mark unavailable' : 'Mark available'}">${t.active ? '⏸' : '▶'}</button>
@@ -794,7 +807,6 @@ function renderBoardSection(board){
         <h2>ROTATION</h2>
         <div class="rotation-strip">${rotationHtml}</div>
         <div class="rotation-hint">⏸ pause for the day · ⏭ skip their next turn only. Pausing clears a skip; skips clear at midnight.</div>
-        ${board.meta.lastSkipNote ? `<div class="skip-note">${escapeHtml(board.meta.lastSkipNote)}</div>` : ''}
       </section>
 
       <section>
