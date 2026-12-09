@@ -2,7 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dispatch Tracker</title>
+<meta name="theme-color" content="#12151B">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dispatch">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -965,6 +974,35 @@ function wireEvents(){
     signOutBtn.onclick = () => { auth.signOut().then(() => location.reload()); };
   }
 }
+</script>
+
+<!-- PWA: service worker + install button -->
+<style>
+  #pwa-install{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:50;
+    background:#E0A458;color:#1A1206;border:none;border-radius:8px;padding:10px 14px;
+    font:600 13px 'Space Grotesk',sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+  #pwa-install[hidden]{display:none!important}
+  /* Installed app: keep content clear of the phone notch / status bar */
+  @media (display-mode: standalone){ #app{ padding-top: calc(36px + env(safe-area-inset-top,0px)); } }
+</style>
+<button id="pwa-install" hidden>⬇ Install app</button>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
+  }
+  (function(){
+    let deferred = null;
+    const btn = document.getElementById('pwa-install');
+    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; btn.hidden = false; });
+    btn.addEventListener('click', async () => {
+      if (!deferred) return;
+      btn.hidden = true;
+      deferred.prompt();
+      await deferred.userChoice;
+      deferred = null;
+    });
+    window.addEventListener('appinstalled', () => { btn.hidden = true; });
+  })();
 </script>
 </body>
 </html>
