@@ -45,7 +45,15 @@ function timeLabelFor(iso){
   }).format(new Date(iso));
 }
 
-// Techs who get paused automatically each afternoon. They're unpaused again by the
+// Techs who are not part of the automatic rotation (assigned by hand only). Keep in sync with index.html.
+const MANUAL_ONLY = [
+  { boardKey: 'helpdesk', name: 'Kyle' }
+];
+function isManualOnly(boardKey, t){
+  return !!t && MANUAL_ONLY.some(m => m.boardKey === boardKey && m.name === t.name);
+}
+
+// Techs who get paused automatically each afternoon. Everyone (them included) is unpaused again by the
 // nightly reset below (and by the page itself if it happens to do the reset first).
 const AUTO_PAUSE_SCHEDULE = [
   { boardKey: 'helpdesk', name: 'Arpita' }
@@ -837,7 +845,8 @@ async function main(){
     const techsRes = await fetch(`${DATABASE_URL}/${def.techsPath}.json?auth=${idToken}`);
     const techsObj = (await techsRes.json()) || {};
     const sortedTechs = Object.entries(techsObj).sort((a, b) => (a[1].order || 0) - (b[1].order || 0));
-    const firstTechId = sortedTechs.length ? sortedTechs[0][0] : null;
+    const rotationTechs = sortedTechs.filter(([, t]) => !isManualOnly(def.key, t));
+    const firstTechId = rotationTechs.length ? rotationTechs[0][0] : null;
 
     // Paths are like "dispatch/tickets" / "dispatch/intakeTickets" — strip the
     // leading "dispatch/" since the PATCH below targets the dispatch node itself.
@@ -851,13 +860,13 @@ async function main(){
       lastResetDate: todayKeyEastern()
     };
 
-    // Bring any auto-paused techs back so they're available in the morning
+    // Pauses are for the day only: bring EVERYONE back for the morning (manual pauses and the
+    // scheduled afternoon pause alike). Manual-only techs aren't in the rotation, so they're left alone.
     const techsKey = def.techsPath.replace(/^dispatch\//, '');
-    AUTO_PAUSE_SCHEDULE.filter(s => s.boardKey === def.key).forEach(s => {
-      const match = sortedTechs.find(([, t]) => t.name === s.name);
-      if(match){
-        resetPatch[`${techsKey}/${match[0]}/active`] = true;
-        console.log(`Unpausing ${s.name} (${def.label}) for the new day.`);
+    rotationTechs.forEach(([id, t]) => {
+      if(!t.active){
+        resetPatch[`${techsKey}/${id}/active`] = true;
+        console.log(`Unpausing ${t.name} (${def.label}) for the new day.`);
       }
     });
   }
