@@ -169,6 +169,26 @@ function renderLeaderboardHtml(label, board){
   `;
 }
 
+// "Total tickets dispatched" box shown at the very top of every report (nightly, weekly, monthly).
+// `totals` is { <boardKey>: count }; `extra` is an optional note such as "5 days".
+function renderTotalHtml(totals, extra){
+  const grand = BOARD_DEFS.reduce((n, def) => n + (totals[def.key] || 0), 0);
+  const parts = BOARD_DEFS.map(def => `${escapeHtml(def.label)} <b>${totals[def.key] || 0}</b>`);
+  if(extra) parts.push(escapeHtml(extra));
+  return `
+    <table cellpadding="12" cellspacing="0" style="border-collapse:collapse; font-family:sans-serif; margin:10px 0 18px; background:#FFF6E5; border-left:5px solid #E8A93A;"><tr><td>
+      <div style="font-size:12px; letter-spacing:0.06em; text-transform:uppercase; color:#7a5a12;">Total tickets dispatched</div>
+      <div style="font-size:36px; font-weight:bold; line-height:1.15; color:#222;">${grand}</div>
+      <div style="font-size:13px; color:#555;">${parts.join(' &nbsp;·&nbsp; ')}</div>
+    </td></tr></table>`;
+}
+function renderTotalText(totals, extra){
+  const grand = BOARD_DEFS.reduce((n, def) => n + (totals[def.key] || 0), 0);
+  const parts = BOARD_DEFS.map(def => `${def.label} ${totals[def.key] || 0}`);
+  if(extra) parts.push(extra);
+  return `TOTAL TICKETS DISPATCHED: ${grand}  (${parts.join(', ')})`;
+}
+
 // ---------------------------------------------------------------------------
 // Combined pie chart (everyone on both boards).
 // Email apps can't run scripts or show drawn shapes, so the pie is made as a small
@@ -563,8 +583,7 @@ async function runPeriodReport(mode){
   BOARD_DEFS.forEach(def => { totals[def.key] = boardRows[def.key].length; });
   const grand = BOARD_DEFS.reduce((n, def) => n + totals[def.key], 0);
   const longLabel = d => fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
-  const summary = `${grand} ticket${grand === 1 ? '' : 's'} over ${dates.length} saved day${dates.length === 1 ? '' : 's'} (` +
-    BOARD_DEFS.map(def => `${def.label}: ${totals[def.key]}`).join(', ') + ')';
+  const daysNote = `${dates.length} saved day${dates.length === 1 ? '' : 's'}`;
   const missingNote = missing.length
     ? `No saved data for: ${missing.map(longLabel).join(', ')}.`
     : '';
@@ -621,11 +640,11 @@ async function runPeriodReport(mode){
 
   const leaderText = BOARD_DEFS.map(def => renderLeaderboardText(def.label, boardLeaders[def.key])).join('\n\n');
   const subject = `${period.title} — ${period.range}`;
-  const bodyText = `${subject}\n${summary}\n${missingNote ? missingNote + '\n' : ''}\nLEADERBOARD\n\n${leaderText}\n\nTICKETS PER DAY\n\n${perDayText}\n\nALL TICKETS\n\n${detailText}`;
+  const bodyText = `${subject}\n${renderTotalText(totals, daysNote)}\n${missingNote ? missingNote + '\n' : ''}\nLEADERBOARD\n\n${leaderText}\n\nTICKETS PER DAY\n\n${perDayText}\n\nALL TICKETS\n\n${detailText}`;
   const bodyHtml = `
     <div style="font-family:sans-serif;">
       <h2 style="margin-bottom:4px;">${escapeHtml(subject)}</h2>
-      <p style="margin:0 0 4px; font-size:14px;">${escapeHtml(summary)}</p>
+      ${renderTotalHtml(totals, daysNote)}
       ${missingNote ? `<p style="margin:0 0 4px; font-size:13px; color:#a33;">${escapeHtml(missingNote)}</p>` : ''}
       <h2 style="margin-bottom:4px;">Leaderboard</h2>${leaderHtml}
       <h2 style="margin-bottom:4px;">Tickets Per Day</h2>${perDayHtml}
@@ -811,8 +830,10 @@ async function main(){
   }
   const detailText = BOARD_DEFS.map(def => renderBoardSectionText(def.label, boardRows[def.key])).join('\n\n');
   const detailHtml = BOARD_DEFS.map(def => renderBoardSectionHtml(def.label, boardRows[def.key])).join('');
-  const bodyText = `LEADERBOARD\n\n${leaderText}\n\nALL TICKETS\n\n${detailText}`;
-  const bodyHtml = `<h2 style="font-family:sans-serif; margin-bottom:4px;">Leaderboard</h2>${leaderHtml}<h2 style="font-family:sans-serif; margin-bottom:4px;">All Tickets</h2>${detailHtml}`;
+  const nightTotals = {};
+  BOARD_DEFS.forEach(def => { nightTotals[def.key] = boardRows[def.key].length; });
+  const bodyText = `${renderTotalText(nightTotals)}\n\nLEADERBOARD\n\n${leaderText}\n\nALL TICKETS\n\n${detailText}`;
+  const bodyHtml = `${renderTotalHtml(nightTotals)}<h2 style="font-family:sans-serif; margin-bottom:4px;">Leaderboard</h2>${leaderHtml}<h2 style="font-family:sans-serif; margin-bottom:4px;">All Tickets</h2>${detailHtml}`;
 
   const transporter = nodemailer.createTransport({
     service: 'gmail',
